@@ -15,3 +15,8 @@ reports/
 # IDEs
 .vscode/
 .idea/
+
+# Distribution / Packaging
+build/
+dist/
+*.egg-info/

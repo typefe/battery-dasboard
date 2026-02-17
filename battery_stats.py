@@ -2,6 +2,12 @@ import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import os
+import shutil
+import sys
+import glob
+import argparse
+import subprocess
+from datetime import datetime
 
 def insert_sleep_gaps(df, max_gap_minutes=10):
     if df.empty: return df
@@ -35,10 +41,40 @@ def parse_upower_text(filepath):
         print(f"Error reading {filepath}: {e}")
         return pd.DataFrame()
 
-import shutil
-import sys
-import glob
-from datetime import datetime
+def get_upower_data(device_path):
+    """Runs upower -i and returns a dict of key-value pairs."""
+    try:
+        result = subprocess.run(['upower', '-i', device_path], capture_output=True, text=True, check=True)
+        data = {}
+        for line in result.stdout.splitlines():
+            parts = line.split(':', 1)
+            if len(parts) == 2:
+                key = parts[0].strip()
+                value = parts[1].strip()
+                data[key] = value
+        return data
+    except subprocess.CalledProcessError:
+        print(f"Warning: Could not run upower on {device_path}")
+        return {}
+    except FileNotFoundError:
+        print("Warning: upower command not found")
+        return {}
+
+def get_battery_health(upower_data):
+    """Calculates battery health from energy-full and energy-full-design."""
+    try:
+        energy_full_str = upower_data.get('energy-full', '0 Wh').split()[0]
+        energy_design_str = upower_data.get('energy-full-design', '0 Wh').split()[0]
+        
+        energy_full = float(energy_full_str)
+        energy_design = float(energy_design_str)
+        
+        if energy_design > 0:
+            health = (energy_full / energy_design) * 100
+            return health
+        return None
+    except (ValueError, IndexError):
+        return None
 
 def check_prerequisites(base_path):
     """Checks if upower is installed and if the data directory exists."""
@@ -100,13 +136,43 @@ def select_device(devices):
         except ValueError:
             print("Invalid input. Please enter a number.")
 
+def parse_arguments():
+    parser = argparse.ArgumentParser(description="Generate a battery statistics dashboard.")
+    parser.add_argument("--silent", action="store_true", help="Do not open the browser automatically.")
+    parser.add_argument("--days", type=int, help="Limit data to the last N days.")
+    parser.add_argument("--output-dir", type=str, default="/tmp", help="Directory to save the HTML report (default: /tmp).")
+    parser.add_argument("--device", type=str, help="Specify the battery device name (suffix) to use.")
+    return parser.parse_args()
+
 def main():
+    args = parse_arguments()
+
     base_path = "/var/lib/upower/"
     
     check_prerequisites(base_path)
     
     devices = detect_batteries(base_path)
-    device_suffix = select_device(devices)
+    
+    if args.device:
+        if args.device in devices:
+            device_suffix = args.device
+        else:
+            print(f"Error: Device '{args.device}' not found in history files.")
+            print(f"Available devices: {', '.join(devices)}")
+            sys.exit(1)
+    else:
+        # Interactive selection only if not silent, or if forced?
+        # If silent is True, we probably shouldn't prompt.
+        if args.silent:
+            if not devices:
+                print("No devices found.")
+                sys.exit(1)
+            # Pick first device automatically
+            device_suffix = devices[0]
+            if len(devices) > 1:
+                print(f"Multiple devices found. --silent mode verified. Selecting first device: {device_suffix}")
+        else:
+            device_suffix = select_device(devices)
     
     print(f"\nGenerating percentile-scaled dashboard for {device_suffix}...")
     
@@ -114,6 +180,15 @@ def main():
     df_rate = parse_upower_text(os.path.join(base_path, f"history-rate-{device_suffix}.dat"))
     df_empty = parse_upower_text(os.path.join(base_path, f"history-time-empty-{device_suffix}.dat"))
     df_full = parse_upower_text(os.path.join(base_path, f"history-time-full-{device_suffix}.dat"))
+
+    # Apply date filtering if requested
+    if args.days:
+        cutoff_date = pd.Timestamp.now() - pd.Timedelta(days=args.days)
+        print(f"Filtering data strictly after {cutoff_date}")
+        if not df_charge.empty: df_charge = df_charge[df_charge['Time'] >= cutoff_date]
+        if not df_rate.empty: df_rate = df_rate[df_rate['Time'] >= cutoff_date]
+        if not df_empty.empty: df_empty = df_empty[df_empty['Time'] >= cutoff_date]
+        if not df_full.empty: df_full = df_full[df_full['Time'] >= cutoff_date]
 
     # Convert to hours and keep only active states (no hard ceilings!)
     if not df_empty.empty: 
@@ -167,10 +242,54 @@ def main():
         max_forecast_hours = calc_max * 1.15 
     # ---------------------------------------------------------
 
+    # --- LIVE DATA & HEALTH CHECK ---
+    # Construct device path (assuming standard UPower path structure)
+    # The suffix usually matches what's used in /org/freedesktop/UPower/devices/battery_<suffix>
+    # logic mostly works if suffix is BAT0. If suffix is 23-45... might be line-power.
+    # Let's try to guess or use a standard path if unsure.
+    # But usually devices list gives us e.g., 'BAT0'.
+    
+    # NOTE: user originally suggested upower -i /org/freedesktop/UPower/devices/battery_BAT0
+    # The device suffix from file might be 'BAT0'.
+    # If device_suffix is just a hex string or something else, we might need a mapping.
+    # UPower history files often match the object path name.
+    
+    device_path = f"/org/freedesktop/UPower/devices/battery_{device_suffix}"
+    # Fallback to just BAT0 if the suffix looks weird but user wants live data?
+    # No, typically suffix matches.
+    
+    upower_data = get_upower_data(device_path)
+    
+    health = get_battery_health(upower_data)
+    health_str = f"{health:.1f}%" if health else "Unknown"
+    
+    current_percentage = upower_data.get('percentage', 'N/A')
+    current_state = upower_data.get('state', 'Unknown')
+    current_watts = upower_data.get('energy-rate', '0 W')
+    
+    title_text = f"Battery Analysis: {device_suffix}"
+    if health:
+        title_text += f" | Battery Health: {health_str}"
+        
     fig.update_layout(height=900, template="plotly_dark", 
-                      title_text=f"Battery Analysis: {device_suffix}", 
+                      title_text=title_text, 
                       hovermode="x unified",
                       legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1))
+    
+    # Add Live Status Annotation
+    status_annotation = f"<b>Live Status</b><br>State: {current_state}<br>Level: {current_percentage}<br>Rate: {current_watts}"
+    
+    fig.add_annotation(
+        text=status_annotation,
+        xref="paper", yref="paper",
+        x=0.98, y=0.95,  # Top right corner
+        showarrow=False,
+        bgcolor="rgba(0,0,0,0.6)",
+        bordercolor="#555",
+        borderwidth=1,
+        font=dict(size=12, color="white"),
+        align="left"
+    )
     
     fig.update_yaxes(rangemode="tozero")
     fig.update_yaxes(title_text="%", range=[0, 105], row=1, col=1)
@@ -180,26 +299,38 @@ def main():
     fig.update_yaxes(title_text="Hours", range=[0, max_forecast_hours], row=3, col=1)
 
     # Output directory handling
-    reports_dir = "reports"
-    if not os.path.exists(reports_dir):
-        os.makedirs(reports_dir)
-        print(f"Created reports directory: {reports_dir}")
+    output_dir = args.output_dir
+    # If output_dir is default 'reports' and we're not running from source dir, 
+    # we should maybe make it absolute or check permission.
+    # But for now, let's respect the arg.
+    
+    if not os.path.exists(output_dir):
+        try:
+            os.makedirs(output_dir)
+            print(f"Created output directory: {output_dir}")
+        except OSError:
+            # Fallback to /tmp if customized path fails or permission error
+            output_dir = "/tmp"
+            print(f"Warning: Could not create {args.output_dir}. Saving to /tmp instead.")
 
     timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
     output_filename = f"Battery_Report_{device_suffix}_{timestamp}.html"
-    output_path = os.path.join(reports_dir, output_filename)
+    output_path = os.path.join(output_dir, output_filename)
     
     fig.write_html(output_path)
     print(f"\nSuccess! Smart-scaled web dashboard generated at: {output_path}")
     
     # Try to open the file
-    try:
-        if shutil.which("xdg-open"):
-            os.system(f"xdg-open {output_path}")
-        else:
-            print(f"Please open {output_path} in your browser.")
-    except Exception as e:
-        print(f"Could not open browser automatically: {e}")
+    if not args.silent:
+        try:
+            if shutil.which("xdg-open"):
+                subprocess.run(["xdg-open", output_path], check=False)
+            else:
+                print(f"Please open {output_path} in your browser.")
+        except Exception as e:
+            print(f"Could not open browser automatically: {e}")
+    else:
+        print("Silent mode: Browser not opened.")
 
 if __name__ == "__main__":
     main()

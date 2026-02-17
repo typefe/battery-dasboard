@@ -5,6 +5,8 @@ A Python tool that generates a visual dashboard of your battery's health and usa
 
 ## Features
 
+- **Battery Health Calculation**: Displays your battery's health percentage based on energy-full vs. energy-full-design.
+- **Live Status Annotation**: dynamic overlay showing real-time percentage, state, and wattage.
 - **Auto-Detection**: Automatically finds battery history files in `/var/lib/upower/`.
 - **Interactive Selection**: Prompts you to select a device if multiple are found.
 - **Visual Analytics**: Generates interactive Plotly graphs for:
@@ -12,7 +14,7 @@ A Python tool that generates a visual dashboard of your battery's health and usa
   - Power Transfer Rate (Watts)
   - Forecasted Time to Empty/Full
 - **Smart Scaling**: Uses 98th percentile for y-axis scaling to handle outliers.
-- **History Tracking**: Saves reports to a `reports/` folder with timestamps.
+- **History Tracking**: Saves reports to `/tmp` (default) or a custom directory with timestamps.
 
 ## Prerequisites
 
@@ -28,28 +30,46 @@ A Python tool that generates a visual dashboard of your battery's health and usa
     cd battery-stats
     ```
 
-2.  Create a virtual environment (optional but recommended):
+2.  Install the package:
     ```bash
-    python -m venv venv
-    source venv/bin/activate
-    ```
-
-3.  Install dependencies:
-    ```bash
-    pip install -r requirements.txt
+    pip install .
     ```
 
 ## Usage
 
-Run the script:
+After installation, you can run the dashboard from anywhere:
 
 ```bash
-python battery_stats.py
+battery-dashboard
 ```
 
-Follow the on-screen prompts to select your battery device. The dashboard will automatically open in your default browser.
+### Command Line Arguments
+
+You can customize the behavior using flags:
+
+- **`--silent`**: Generates the report without opening the browser automatically. Great for background tasks.
+- **`--days N`**: Limits the data analysis to the last N days.
+- **`--output-dir DIR`**: Specifies the directory to save the HTML report (default is `/tmp`).
+- **`--device NAME`**: Selects a specific battery device by its suffix (e.g., `BAT0`) to bypass interactive selection.
+
+### Examples
+
+**Run silently and save to a specific folder:**
+```bash
+battery-dashboard --silent --output-dir ~/Documents/battery-reports
+```
+
+**Analyze only the last 7 days:**
+```bash
+battery-dashboard --days 7
+```
+
+**Run for a specific device in a cron job:**
+```bash
+battery-dashboard --silent --device BAT0
+```
 
 ## Output
 
-Reports are saved in the `reports/` directory with the format:
+Reports are saved with the format:
 `Battery_Report_<Device_Name>_YYYY-MM-DD_HH-MM-SS.html`
