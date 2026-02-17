@@ -35,11 +35,80 @@ def parse_upower_text(filepath):
         print(f"Error reading {filepath}: {e}")
         return pd.DataFrame()
 
+import shutil
+import sys
+import glob
+from datetime import datetime
+
+def check_prerequisites(base_path):
+    """Checks if upower is installed and if the data directory exists."""
+    if not shutil.which("upower"):
+        print("Error: 'upower' is not installed or not in PATH.")
+        print("Please install upower to use this tool.")
+        sys.exit(1)
+    
+    if not os.path.exists(base_path):
+        print(f"Error: Data directory '{base_path}' does not exist.")
+        print("Please ensure upower is collecting data or specify the correct path.")
+        sys.exit(1)
+
+def detect_batteries(base_path):
+    """
+    Scans the base_path for battery history files and extracts device identifiers.
+    Returns a list of unique device suffixes.
+    """
+    # Pattern to match: history-charge-*.dat
+    # We use glob to find files matching this pattern
+    search_pattern = os.path.join(base_path, "history-charge-*.dat")
+    files = glob.glob(search_pattern)
+    
+    devices = set()
+    for file_path in files:
+        filename = os.path.basename(file_path)
+        # Extract the suffix between 'history-charge-' and '.dat'
+        # Filename format: history-charge-<suffix>.dat
+        if filename.startswith("history-charge-") and filename.endswith(".dat"):
+            suffix = filename[len("history-charge-"):-4]
+            devices.add(suffix)
+    
+    return sorted(list(devices))
+
+def select_device(devices):
+    """
+    Prompts the user to select a device from the list.
+    """
+    if not devices:
+        print("No battery history files found.")
+        sys.exit(1)
+    
+    if len(devices) == 1:
+        print(f"Found one device: {devices[0]}")
+        return devices[0]
+    
+    print("\nMultiple battery devices found:")
+    for i, device in enumerate(devices):
+        print(f"{i + 1}. {device}")
+    
+    while True:
+        try:
+            choice = input("\nSelect a device (enter the number): ")
+            index = int(choice) - 1
+            if 0 <= index < len(devices):
+                return devices[index]
+            else:
+                print("Invalid selection. Please try again.")
+        except ValueError:
+            print("Invalid input. Please enter a number.")
+
 def main():
-    device_suffix = "ASUS_Battery-42"
     base_path = "/var/lib/upower/"
     
-    print(f"Generating percentile-scaled dashboard for {device_suffix}...")
+    check_prerequisites(base_path)
+    
+    devices = detect_batteries(base_path)
+    device_suffix = select_device(devices)
+    
+    print(f"\nGenerating percentile-scaled dashboard for {device_suffix}...")
     
     df_charge = parse_upower_text(os.path.join(base_path, f"history-charge-{device_suffix}.dat"))
     df_rate = parse_upower_text(os.path.join(base_path, f"history-rate-{device_suffix}.dat"))
@@ -99,7 +168,7 @@ def main():
     # ---------------------------------------------------------
 
     fig.update_layout(height=900, template="plotly_dark", 
-                      title_text="ASUS Hardware Battery Analysis", 
+                      title_text=f"Battery Analysis: {device_suffix}", 
                       hovermode="x unified",
                       legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1))
     
@@ -110,10 +179,27 @@ def main():
     # Apply our smart percentiles to the 3rd graph!
     fig.update_yaxes(title_text="Hours", range=[0, max_forecast_hours], row=3, col=1)
 
-    output_file = "battery_master_dashboard.html"
-    fig.write_html(output_file)
-    print(f"\nSuccess! Smart-scaled web dashboard generated at {output_file}")
-    os.system(f"xdg-open {output_file}")
+    # Output directory handling
+    reports_dir = "reports"
+    if not os.path.exists(reports_dir):
+        os.makedirs(reports_dir)
+        print(f"Created reports directory: {reports_dir}")
+
+    timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    output_filename = f"Battery_Report_{device_suffix}_{timestamp}.html"
+    output_path = os.path.join(reports_dir, output_filename)
+    
+    fig.write_html(output_path)
+    print(f"\nSuccess! Smart-scaled web dashboard generated at: {output_path}")
+    
+    # Try to open the file
+    try:
+        if shutil.which("xdg-open"):
+            os.system(f"xdg-open {output_path}")
+        else:
+            print(f"Please open {output_path} in your browser.")
+    except Exception as e:
+        print(f"Could not open browser automatically: {e}")
 
 if __name__ == "__main__":
     main()
